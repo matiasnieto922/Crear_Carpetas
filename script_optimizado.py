@@ -204,32 +204,104 @@ def leer_datos_memoria_tecnica(ruta_trabajo):
 
 def validar_archivos_trabajo(ruta_trabajo, tipo_trabajo=""):
     """
-    Valida la existencia de archivos requeridos en el trabajo (Solo DWG, PDF y Fotos).
+    Valida la existencia de archivos requeridos en el trabajo.
     Retorna un diccionario con el estado de cada ítem.
     """
     validacion = {
         'dwg': {'encontrado': False, 'cantidad': 0},
         'plano_pdf': {'encontrado': False, 'cantidad': 0},
-        'fotos': {'encontrado': False, 'cantidad': 0}
+        'plano_final_obra': {'encontrado': False, 'cantidad': 0, 'visible': False},
+        'plano_municipalidad': {'encontrado': False, 'cantidad': 0},
+        'apm': {'encontrado': False, 'cantidad': 0},
+        'memoria_tecnica': {'encontrado': False, 'cantidad': 0},
+        'cuil_cuit': {'encontrado': False, 'cantidad': 0},
+        'ddjj_fiscal': {'encontrado': False, 'cantidad': 0},
+        'ddjj_valuatoria': {'encontrado': False, 'cantidad': 0},
+        'informe_registro': {'encontrado': False, 'cantidad': 0},
+        'fotos': {'encontrado': False, 'cantidad': 0},
+        'cartas_documento': {'encontrado': False, 'cantidad': 0, 'visible': False},
+        'declaratoria_herederos': {'encontrado': False, 'cantidad': 0, 'visible': False},
+        'libre_deuda': {'encontrado': False, 'cantidad': 0}
     }
 
     try:
+        tipo_normalizado = normalizar_texto(tipo_trabajo)
+
+        # Determinar visibilidad de ítems condicionales
+        validacion['plano_final_obra']['visible'] = 'propiedad horizontal' in tipo_normalizado
+        validacion['cartas_documento']['visible'] = 'prescripcion' in tipo_normalizado
+        validacion['declaratoria_herederos']['visible'] = 'hijuela' in tipo_normalizado
+
         # Carpeta principal de validación
         carpeta_catastro = os.path.join(ruta_trabajo, "03. Presentacion", "02. Catastro")
         carpeta_firmados = os.path.join(carpeta_catastro, "01. Firmados")
         carpeta_fotos = os.path.join(ruta_trabajo, "02. Relevamiento", "01. Fotos")
+        carpeta_antecedentes = os.path.join(ruta_trabajo, "02. Relevamiento", "03. Antecedentes")
 
-        # Validar en carpeta Catastro (PDFs usually here?)
+        # Validar en carpeta Catastro
         if os.path.exists(carpeta_catastro):
             for file in os.listdir(carpeta_catastro):
                 file_lower = normalizar_texto(file)
 
+                # APM
+                if 'apm' in file_lower:
+                    validacion['apm']['encontrado'] = True
+                    validacion['apm']['cantidad'] += 1
+
+                # Carta Documento
+                if 'carta doc' in file_lower or 'carta documento' in file_lower:
+                    validacion['cartas_documento']['encontrado'] = True
+                    validacion['cartas_documento']['cantidad'] += 1
+
+                # CUIL/CUIT
+                if 'cuil' in file_lower or 'cuit' in file_lower:
+                    validacion['cuil_cuit']['encontrado'] = True
+                    validacion['cuil_cuit']['cantidad'] += 1
+
+                # DDJJ Fiscal
+                if 'ddjj' in file_lower and ('fiscal' in file_lower or file_lower.endswith('.pdf')):
+                    # Evitar contar E1/E2 como fiscal
+                    if not ('e1' in file_lower or 'e2' in file_lower):
+                        validacion['ddjj_fiscal']['encontrado'] = True
+                        validacion['ddjj_fiscal']['cantidad'] += 1
+
+                # DDJJ Valuatoria
+                if 'e1' in file_lower or 'e2' in file_lower:
+                    validacion['ddjj_valuatoria']['encontrado'] = True
+                    validacion['ddjj_valuatoria']['cantidad'] += 1
+                    continue
+
+                # Memoria Técnica
+                if 'memoria tecnica' in file_lower or 'informe tecnico' in file_lower:
+                    validacion['memoria_tecnica']['encontrado'] = True
+                    validacion['memoria_tecnica']['cantidad'] += 1
+
+                # Plano Municipalidad
+                if 'municipalidad' in file_lower:
+                    validacion['plano_municipalidad']['encontrado'] = True
+                    validacion['plano_municipalidad']['cantidad'] += 1
+
+                # Declaratoria Herederos
+                if 'herederos' in file_lower:
+                    validacion['declaratoria_herederos']['encontrado'] = True
+                    validacion['declaratoria_herederos']['cantidad'] += 1
+
+                # Final de Obra
+                if 'final de obra' in file_lower or 'final obra' in file_lower:
+                    validacion['plano_final_obra']['encontrado'] = True
+                    validacion['plano_final_obra']['cantidad'] += 1
+
+                # Libre Deuda
+                if 'libre deuda' in file_lower:
+                    validacion['libre_deuda']['encontrado'] = True
+                    validacion['libre_deuda']['cantidad'] += 1
+
                 # Plano PDF
-                if file.endswith('.pdf') and ('subdivision' in file_lower or 'digital.pdf' in file_lower):
+                if ('subdivision' in file_lower or 'digital.pdf' in file_lower) and file.endswith('.pdf'):
                     validacion['plano_pdf']['encontrado'] = True
                     validacion['plano_pdf']['cantidad'] += 1
 
-        # Validar en carpeta Firmados (DWGs usually here?)
+        # Validar en carpeta Firmados
         if os.path.exists(carpeta_firmados):
             for file in os.listdir(carpeta_firmados):
                 file_lower = normalizar_texto(file)
@@ -246,6 +318,14 @@ def validar_archivos_trabajo(ruta_trabajo, tipo_trabajo=""):
             if archivos_fotos:
                 validacion['fotos']['encontrado'] = True
                 validacion['fotos']['cantidad'] = len(archivos_fotos)
+
+        # Validar Informe Registro
+        if os.path.exists(carpeta_antecedentes):
+            for file in os.listdir(carpeta_antecedentes):
+                file_lower = normalizar_texto(file)
+                if 'registro inmobiliario' in file_lower and file.endswith('.pdf'):
+                    validacion['informe_registro']['encontrado'] = True
+                    validacion['informe_registro']['cantidad'] += 1
 
         return validacion
 
@@ -994,12 +1074,26 @@ class ValidateView(tk.Frame):
             widget.destroy()
 
         items_checklist = [
-            ('dwg', 'Archivo DWG (Escala Real)'),
-            ('plano_pdf', 'Plano PDF (Subdivisión/Digital)'),
-            ('fotos', 'Fotos de Relevamiento')
+            ('dwg', 'Archivo DWG', True),
+            ('plano_pdf', 'Plano en PDF', True),
+            ('plano_final_obra', 'Plano de Final de Obra', validacion['plano_final_obra']['visible']),
+            ('plano_municipalidad', 'Plano de la Municipalidad', True),
+            ('apm', 'Autorización para Mensurar', True),
+            ('memoria_tecnica', 'Memoria Técnica', True),
+            ('cuil_cuit', 'Constancia de CUIL/CUIT', True),
+            ('ddjj_fiscal', 'DDJJ Fiscal', True),
+            ('ddjj_valuatoria', 'DDJJ Valuatoria', True),
+            ('informe_registro', 'Informe del Registro Inmobiliario', True),
+            ('fotos', 'Fotos', True),
+            ('cartas_documento', 'Cartas Documentos', validacion['cartas_documento']['visible']),
+            ('declaratoria_herederos', 'Declaratoria de Herederos', validacion['declaratoria_herederos']['visible']),
+            ('libre_deuda', 'Libre Deuda', True)
         ]
 
-        for key, texto in items_checklist:
+        for key, texto, visible in items_checklist:
+            if not visible:
+                continue
+
             item = validacion[key]
             encontrado = item['encontrado']
             cantidad = item['cantidad']
@@ -1015,7 +1109,7 @@ class ValidateView(tk.Frame):
             icono_label.pack(side=tk.LEFT, padx=(0, 10))
 
             texto_completo = texto
-            if cantidad > 0:
+            if cantidad > 0 and key in ['cuil_cuit', 'ddjj_fiscal', 'ddjj_valuatoria', 'fotos']:
                 texto_completo += f" ({cantidad})"
 
             texto_label = tk.Label(item_frame, text=texto_completo, font=('Segoe UI', 10),
