@@ -729,33 +729,53 @@ class CreateStructureView(tk.Frame):
         tk.Frame.__init__(self, parent, bg=controller.color_bg)
         self.controller = controller
         self.proceso_activo = False
-
-        # --- Header con botón Volver ---
-        header_bar = tk.Frame(self, bg=controller.color_bg)
-        header_bar.pack(fill='x', padx=20, pady=10)
-
-        btn_volver = tk.Button(header_bar, text="⬅ Volver", font=('Segoe UI', 10),
-                               bg=controller.color_secondary, fg='white', borderwidth=0,
-                               command=lambda: controller.show_frame("MainMenu"))
-        btn_volver.pack(side='left')
-
-        # --- Contenido ---
         self.crear_interfaz()
 
     def crear_interfaz(self):
-        canvas = tk.Canvas(self, bg=self.controller.color_bg, highlightthickness=0)
+        # Frame principal para canvas y scrollbar
+        content_frame = tk.Frame(self, bg=self.controller.color_bg)
+        content_frame.pack(fill=tk.BOTH, expand=True)
+
+        canvas = tk.Canvas(content_frame, bg=self.controller.color_bg, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(content_frame, orient="vertical", command=canvas.yview)
+
         scrollable_frame = ttk.Frame(canvas, style='Main.TFrame')
         scrollable_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+
+        # Window creation - will be centered in configure event
+        canvas_window = canvas.create_window((0, 0), window=scrollable_frame, anchor="n")
+
+        def configure_canvas(event):
+            # Actualizar el ancho del frame interno para que coincida con el canvas
+            # y centrarlo
+            width = event.width
+            canvas.itemconfig(canvas_window, width=width)
+            canvas.coords(canvas_window, width // 2, 0)
+
+        canvas.bind("<Configure>", configure_canvas)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
 
         main_container = ttk.Frame(scrollable_frame, style='Main.TFrame', padding="30")
-        main_container.pack(fill=tk.BOTH, expand=True)
+        main_container.pack(fill=tk.BOTH, expand=True) # El frame se expandirá pero el contenido se puede centrar
 
-        # Header text
+        # Header text con Botón Volver integrado
         header_frame = ttk.Frame(main_container, style='Main.TFrame')
         header_frame.pack(fill=tk.X, pady=(0, 20))
+
+        # Botón Volver estilizado
+        btn_volver_frame = tk.Frame(header_frame, bg=self.controller.color_bg)
+        btn_volver_frame.pack(anchor='w', pady=(0, 10))
+
+        btn_volver = ttk.Button(btn_volver_frame, text="⬅ Volver al Menú",
+                               command=lambda: self.controller.show_frame("MainMenu"),
+                               style='Primary.TButton')
+        btn_volver.pack()
+
         title = ttk.Label(header_frame, text="📁 Generador de Estructura de Trabajos", style='Title.TLabel')
-        title.pack()
+        title.pack(pady=(10, 0))
 
         ttk.Separator(main_container, orient='horizontal').pack(fill=tk.X, pady=20)
 
@@ -812,8 +832,6 @@ class CreateStructureView(tk.Frame):
         btn_container.pack(pady=15)
         self.btn_crear = ttk.Button(btn_container, text="✨ CREAR ESTRUCTURA", command=self.crear_estructura_thread, style='Primary.TButton', width=30)
         self.btn_crear.pack()
-
-        canvas.pack(side="left", fill="both", expand=True)
 
     # Helpers copiados de AplicacionTrabajo
     def crear_card(self, parent, titulo):
@@ -954,31 +972,51 @@ class ValidateView(tk.Frame):
     def __init__(self, parent, controller):
         tk.Frame.__init__(self, parent, bg=controller.color_bg)
         self.controller = controller
-
-        # --- Header con botón Volver ---
-        header_bar = tk.Frame(self, bg=controller.color_bg)
-        header_bar.pack(fill='x', padx=20, pady=10)
-
-        btn_volver = tk.Button(header_bar, text="⬅ Volver", font=('Segoe UI', 10),
-                               bg=controller.color_secondary, fg='white', borderwidth=0,
-                               command=lambda: controller.show_frame("MainMenu"))
-        btn_volver.pack(side='left')
-
         self.crear_interfaz()
 
     def crear_interfaz(self):
-        canvas = tk.Canvas(self, bg=self.controller.color_bg, highlightthickness=0)
+        # Frame principal para canvas y scrollbar
+        content_frame = tk.Frame(self, bg=self.controller.color_bg)
+        content_frame.pack(fill=tk.BOTH, expand=True)
+
+        canvas = tk.Canvas(content_frame, bg=self.controller.color_bg, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(content_frame, orient="vertical", command=canvas.yview)
+
         scrollable_frame = ttk.Frame(canvas, style='Main.TFrame')
         scrollable_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+
+        # Window creation - will be centered
+        canvas_window = canvas.create_window((0, 0), window=scrollable_frame, anchor="n")
+
+        def configure_canvas(event):
+            # Centrar el contenido
+            width = event.width
+            canvas.itemconfig(canvas_window, width=width)
+            canvas.coords(canvas_window, width // 2, 0)
+
+        canvas.bind("<Configure>", configure_canvas)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
 
         main_container = ttk.Frame(scrollable_frame, style='Main.TFrame', padding="30")
         main_container.pack(fill=tk.BOTH, expand=True)
 
         header_frame = ttk.Frame(main_container, style='Main.TFrame')
         header_frame.pack(fill=tk.X, pady=(0, 20))
+
+        # Botón Volver estilizado
+        btn_volver_frame = tk.Frame(header_frame, bg=self.controller.color_bg)
+        btn_volver_frame.pack(anchor='w', pady=(0, 10))
+
+        btn_volver = ttk.Button(btn_volver_frame, text="⬅ Volver al Menú",
+                               command=lambda: self.controller.show_frame("MainMenu"),
+                               style='Primary.TButton')
+        btn_volver.pack()
+
         title = ttk.Label(header_frame, text="🔍 Validación de Trabajos Existentes", style='Title.TLabel')
-        title.pack()
+        title.pack(pady=(10, 0))
         subtitle = ttk.Label(header_frame, text="Seleccione un trabajo para revisar", style='Subtitle.TLabel')
         subtitle.pack(pady=(8, 0))
 
@@ -1010,8 +1048,6 @@ class ValidateView(tk.Frame):
         self.card_checklist = self.crear_card(main_container, "✅ Archivos Requeridos")
         self.checklist_frame = ttk.Frame(self.card_checklist, style='Card.TFrame')
         self.checklist_frame.pack(fill=tk.BOTH, expand=True)
-
-        canvas.pack(side="left", fill="both", expand=True)
 
         if trabajos_lista:
             self.actualizar_validacion_trabajo(trabajos_lista[0])
