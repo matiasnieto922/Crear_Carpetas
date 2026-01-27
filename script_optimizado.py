@@ -681,6 +681,10 @@ class MainApplication(tk.Tk):
         style.configure('Primary.TButton', background=self.color_success, foreground='white', font=('Segoe UI', 12, 'bold'), borderwidth=0, padding=(20, 12))
         style.map('Primary.TButton', background=[('active', '#218838'), ('disabled', '#6c757d')])
 
+        # Estilo botón secundario (más pequeño y azul oscuro)
+        style.configure('Secondary.TButton', background=self.color_secondary, foreground='white', font=('Segoe UI', 10, 'bold'), borderwidth=0, padding=(10, 5))
+        style.map('Secondary.TButton', background=[('active', '#162b45'), ('disabled', '#6c757d')])
+
     def cerrar_aplicacion(self):
         # Verificar si hay procesos activos en CreateStructureView
         create_view = self.frames["CreateStructureView"]
@@ -771,7 +775,7 @@ class CreateStructureView(tk.Frame):
 
         btn_volver = ttk.Button(btn_volver_frame, text="⬅ Volver al Menú",
                                command=lambda: self.controller.show_frame("MainMenu"),
-                               style='Primary.TButton')
+                               style='Secondary.TButton')
         btn_volver.pack()
 
         title = ttk.Label(header_frame, text="📁 Generador de Estructura de Trabajos", style='Title.TLabel')
@@ -1012,7 +1016,7 @@ class ValidateView(tk.Frame):
 
         btn_volver = ttk.Button(btn_volver_frame, text="⬅ Volver al Menú",
                                command=lambda: self.controller.show_frame("MainMenu"),
-                               style='Primary.TButton')
+                               style='Secondary.TButton')
         btn_volver.pack()
 
         title = ttk.Label(header_frame, text="🔍 Validación de Trabajos Existentes", style='Title.TLabel')
