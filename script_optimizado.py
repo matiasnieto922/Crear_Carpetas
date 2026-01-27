@@ -665,6 +665,8 @@ class MainApplication(tk.Tk):
 
     def show_frame(self, page_name):
         frame = self.frames[page_name]
+        if page_name == "ValidateView":
+            frame.refresh_data()
         frame.tkraise()
 
     def configurar_estilos(self):
@@ -1081,6 +1083,24 @@ class ValidateView(tk.Frame):
         trabajo_seleccionado = self.combo_trabajo.get()
         if trabajo_seleccionado and trabajo_seleccionado != "No hay trabajos disponibles":
             self.actualizar_validacion_trabajo(trabajo_seleccionado)
+
+    def refresh_data(self):
+        """Refresca la lista de trabajos disponibles"""
+        trabajos_lista = listar_trabajos_existentes()
+        self.combo_trabajo['values'] = trabajos_lista if trabajos_lista else ["No hay trabajos disponibles"]
+
+        if trabajos_lista:
+            self.combo_trabajo.current(0)
+            self.actualizar_validacion_trabajo(trabajos_lista[0])
+        else:
+            self.combo_trabajo.set("No hay trabajos disponibles")
+            # Limpiar datos mostrados
+            self.label_padron_val.config(text="")
+            self.label_titular_val.config(text="")
+            self.label_tipo_val.config(text="")
+            self.label_ubicacion_val.config(text="")
+            for widget in self.checklist_frame.winfo_children():
+                widget.destroy()
 
     def actualizar_validacion_trabajo(self, nombre_trabajo):
         try:
