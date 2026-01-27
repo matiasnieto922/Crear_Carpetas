@@ -249,7 +249,7 @@ def validar_archivos_trabajo(ruta_trabajo, tipo_trabajo=""):
                     validacion['apm']['cantidad'] += 1
 
                 # Carta Documento
-                if 'carta doc' in file_lower or 'carta documento' in file_lower:
+                if 'carta doc' in file_lower or 'carta documento' in file_lower or 'cartas documentos' in file_lower:
                     validacion['cartas_documento']['encontrado'] = True
                     validacion['cartas_documento']['cantidad'] += 1
 
