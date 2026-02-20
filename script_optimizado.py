@@ -1,0 +1,1071 @@
+# ---------------------------
+# Instalar las funciones qrcode y shutil
+# pip install qrcode[pil] python-docx pillow
+# ---------------------------
+import os
+import re
+import qrcode
+import shutil
+import tkinter as tk
+from tkinter import ttk, messagebox
+from docx import Document
+from datetime import datetime
+import threading
+import sys
+from PIL import Image, ImageTk
+import webbrowser
+import urllib.parse
+
+# Variables globales para la fecha
+fecha_actual = datetime.now()
+dia_hoy = fecha_actual.strftime('%d')
+año = str(fecha_actual.year)
+meses = [
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
+]
+mes = meses[fecha_actual.month - 1]
+
+# ---------------------------
+# CONSTANTES REGEX PRE-COMPILADAS
+# ---------------------------
+RE_TIPO_TRABAJO = re.compile(r'Plano de:\s*(.+)', re.IGNORECASE)
+RE_PADRON = re.compile(r'Padr[óo]n[:\s]+(?:N°?)?\s*([\d.]+)', re.IGNORECASE)
+RE_TITULAR = re.compile(r'(?:Posesión de|Titular|Titulares)[:\s]+(.+)', re.IGNORECASE)
+# Ubicación: captura hasta el final, asumiendo que es el último campo o manejando multilínea
+RE_UBICACION = re.compile(r'Ubicaci[óo]n del Inmueble[:\s]+(.+)', re.IGNORECASE | re.DOTALL)
+
+# ---------------------------
+# Funciones para trabajar en el WORD y reemplazar
+# ---------------------------
+def replace_text_preserve_format(paragraph, key, replacement):
+    full_text = "".join(run.text for run in paragraph.runs)
+    while key in full_text:
+        start_idx = full_text.find(key)
+        end_idx = start_idx + len(key)
+        current_index = 0
+        replaced = False
+        for run in paragraph.runs:
+            run_text = run.text
+            run_len = len(run_text)
+            run_start = current_index
+            run_end = current_index + run_len
+            if run_end <= start_idx or run_start >= end_idx:
+                current_index += run_len
+                continue
+            new_run_text = ""
+            for i, char in enumerate(run_text):
+                global_index = current_index + i
+                if start_idx <= global_index < end_idx:
+                    if global_index == start_idx and not replaced:
+                        new_run_text += replacement
+                        replaced = True
+                else:
+                    new_run_text += char
+            run.text = new_run_text
+            current_index += run_len
+        full_text = "".join(run.text for run in paragraph.runs)
+
+def replace_text_in_paragraphs_with_format(paragraphs, replacements):
+    problem_keys = {"<<Titular Mayúscula>>", "<<Fecha número>>", "<<Titular Nombre Propio>>",
+                    "<<Localidad_M>>", "<<Ubicacion>>", "<<Ubicacion_M>>", "<<Numero de Padron>>"}
+    for para in paragraphs:
+        for key, val in replacements.items():
+            if key in para.text:
+                if key in problem_keys:
+                    replace_text_preserve_format(para, key, val)
+                else:
+                    for run in para.runs:
+                        run.text = run.text.replace(key, val)
+
+def replace_text_in_tables_with_format(tables, replacements):
+    for table in tables:
+        for row in table.rows:
+            for cell in row.cells:
+                replace_text_in_paragraphs_with_format(cell.paragraphs, replacements)
+                if cell.tables:
+                    replace_text_in_tables_with_format(cell.tables, replacements)
+
+def replace_text_in_doc_with_format(doc, replacements):
+    replace_text_in_paragraphs_with_format(doc.paragraphs, replacements)
+    replace_text_in_tables_with_format(doc.tables, replacements)
+    for section in doc.sections:
+        replace_text_in_paragraphs_with_format(section.header.paragraphs, replacements)
+        replace_text_in_tables_with_format(section.header.tables, replacements)
+        replace_text_in_paragraphs_with_format(section.footer.paragraphs, replacements)
+        replace_text_in_tables_with_format(section.footer.tables, replacements)
+
+# ---------------------------
+# FUNCIONES GLOBALES
+# ---------------------------
+
+def listar_trabajos_existentes():
+    """
+    Lista todas las carpetas de trabajos existentes en la carpeta base.
+    Retorna una lista de tuplas (nombre_completo, numero_trabajo)
+    """
+    try:
+        user_home = os.path.expanduser("~")
+        base_folder_trabajos = os.path.join(user_home, "OneDrive", "Trabajos Para hacer")
+
+        if not os.path.exists(base_folder_trabajos):
+            return []
+
+        trabajos = []
+        patron = re.compile(r'^(\d{2})\.\s+(.+)$')
+
+        for item in os.listdir(base_folder_trabajos):
+            ruta_item = os.path.join(base_folder_trabajos, item)
+            if os.path.isdir(ruta_item):
+                match = patron.match(item)
+                if match:
+                    trabajos.append((item, int(match.group(1))))
+
+        # Ordenar por número de trabajo (descendente - más recientes primero)
+        trabajos.sort(key=lambda x: x[1], reverse=True)
+        return [t[0] for t in trabajos]
+
+    except Exception as e:
+        print(f"Error listando trabajos: {e}")
+        return []
+
+def leer_datos_memoria_tecnica(ruta_trabajo):
+    """
+    Lee los datos del archivo Memoria Técnica.docx dentro del trabajo seleccionado.
+    Retorna un diccionario con los datos encontrados usando regex optimizados.
+    """
+    try:
+        carpeta_notas = os.path.join(ruta_trabajo, "01. Notas Iniciales")
+
+        if not os.path.exists(carpeta_notas):
+            return None
+
+        archivo_memoria = None
+        for file in os.listdir(carpeta_notas):
+            if file.endswith("Memoria Tecnica.docx"):
+                archivo_memoria = os.path.join(carpeta_notas, file)
+                break
+
+        if not archivo_memoria or not os.path.exists(archivo_memoria):
+            return None
+
+        doc = Document(archivo_memoria)
+        texto_completo = "\n".join([para.text for para in doc.paragraphs])
+
+        datos = {}
+
+        match_padron = RE_PADRON.search(texto_completo)
+        if match_padron:
+            datos['padron'] = match_padron.group(1).strip()
+
+        match_titular = RE_TITULAR.search(texto_completo)
+        if match_titular:
+            raw_titular = match_titular.group(1).strip()
+            lines = raw_titular.split('\n')
+            datos['titular'] = lines[0].strip()
+
+        match_ubicacion = RE_UBICACION.search(texto_completo)
+        if match_ubicacion:
+            datos['ubicacion'] = match_ubicacion.group(1).strip()
+
+        match_tipo = RE_TIPO_TRABAJO.search(texto_completo)
+        if match_tipo:
+            datos['tipo_trabajo'] = match_tipo.group(1).strip()
+
+        return datos
+
+    except Exception as e:
+        print(f"Error leyendo Memoria Técnica: {e}")
+        return None
+
+def normalizar_texto(texto):
+    """Normaliza texto para comparación: minúsculas, sin acentos, sin espacios extra"""
+    import unicodedata
+    if not texto:
+        return ""
+    texto = ''.join(
+        c for c in unicodedata.normalize('NFD', texto)
+        if unicodedata.category(c) != 'Mn'
+    )
+    return texto.lower().strip()
+
+def validar_archivos_trabajo(ruta_trabajo, tipo_trabajo=""):
+    """
+    Valida la existencia de archivos requeridos en el trabajo.
+    Retorna un diccionario con el estado de cada ítem.
+    """
+    validacion = {
+        'dwg': {'encontrado': False, 'cantidad': 0},
+        'plano_pdf': {'encontrado': False, 'cantidad': 0},
+        'plano_final_obra': {'encontrado': False, 'cantidad': 0, 'visible': False},
+        'plano_municipalidad': {'encontrado': False, 'cantidad': 0},
+        'apm': {'encontrado': False, 'cantidad': 0},
+        'memoria_tecnica': {'encontrado': False, 'cantidad': 0},
+        'cuil_cuit': {'encontrado': False, 'cantidad': 0},
+        'ddjj_fiscal': {'encontrado': False, 'cantidad': 0},
+        'ddjj_valuatoria': {'encontrado': False, 'cantidad': 0},
+        'informe_registro': {'encontrado': False, 'cantidad': 0},
+        'fotos': {'encontrado': False, 'cantidad': 0},
+        'cartas_documento': {'encontrado': False, 'cantidad': 0, 'visible': False},
+        'declaratoria_herederos': {'encontrado': False, 'cantidad': 0, 'visible': False},
+        'libre_deuda': {'encontrado': False, 'cantidad': 0}
+    }
+
+    try:
+        tipo_normalizado = normalizar_texto(tipo_trabajo)
+
+        validacion['plano_final_obra']['visible'] = 'propiedad horizontal' in tipo_normalizado
+        validacion['cartas_documento']['visible'] = 'prescripcion' in tipo_normalizado
+        validacion['declaratoria_herederos']['visible'] = 'hijuela' in tipo_normalizado
+
+        carpeta_catastro = os.path.join(ruta_trabajo, "03. Presentacion", "02. Catastro")
+        carpeta_firmados = os.path.join(carpeta_catastro, "01. Firmados")
+        carpeta_fotos = os.path.join(ruta_trabajo, "02. Relevamiento", "01. Fotos")
+        carpeta_antecedentes = os.path.join(ruta_trabajo, "02. Relevamiento", "03. Antecedentes")
+
+        if os.path.exists(carpeta_catastro):
+            for file in os.listdir(carpeta_catastro):
+                file_lower = normalizar_texto(file)
+
+                if 'apm' in file_lower:
+                    validacion['apm']['encontrado'] = True
+                    validacion['apm']['cantidad'] += 1
+
+                if 'carta doc' in file_lower or 'carta documento' in file_lower:
+                    validacion['cartas_documento']['encontrado'] = True
+                    validacion['cartas_documento']['cantidad'] += 1
+
+                if 'cuil' in file_lower or 'cuit' in file_lower:
+                    validacion['cuil_cuit']['encontrado'] = True
+                    validacion['cuil_cuit']['cantidad'] += 1
+
+                if 'ddjj' in file_lower and ('fiscal' in file_lower or file_lower.endswith('.pdf')):
+                    if not ('e1' in file_lower or 'e2' in file_lower):
+                        validacion['ddjj_fiscal']['encontrado'] = True
+                        validacion['ddjj_fiscal']['cantidad'] += 1
+
+                if 'e1' in file_lower or 'e2' in file_lower:
+                    validacion['ddjj_valuatoria']['encontrado'] = True
+                    validacion['ddjj_valuatoria']['cantidad'] += 1
+                    continue
+
+                if 'memoria tecnica' in file_lower or 'informe tecnico' in file_lower:
+                    validacion['memoria_tecnica']['encontrado'] = True
+                    validacion['memoria_tecnica']['cantidad'] += 1
+
+                if 'municipalidad' in file_lower:
+                    validacion['plano_municipalidad']['encontrado'] = True
+                    validacion['plano_municipalidad']['cantidad'] += 1
+
+                if 'herederos' in file_lower:
+                    validacion['declaratoria_herederos']['encontrado'] = True
+                    validacion['declaratoria_herederos']['cantidad'] += 1
+
+                if 'final de obra' in file_lower or 'final obra' in file_lower:
+                    validacion['plano_final_obra']['encontrado'] = True
+                    validacion['plano_final_obra']['cantidad'] += 1
+
+                if 'libre deuda' in file_lower:
+                    validacion['libre_deuda']['encontrado'] = True
+                    validacion['libre_deuda']['cantidad'] += 1
+
+                if ('subdivision' in file_lower or 'digital.pdf' in file_lower) and file.endswith('.pdf'):
+                    validacion['plano_pdf']['encontrado'] = True
+                    validacion['plano_pdf']['cantidad'] += 1
+
+        if os.path.exists(carpeta_firmados):
+            for file in os.listdir(carpeta_firmados):
+                file_lower = normalizar_texto(file)
+                if file.endswith('.dwg') and 'escala real' in file_lower:
+                    validacion['dwg']['encontrado'] = True
+                    validacion['dwg']['cantidad'] += 1
+
+        if os.path.exists(carpeta_fotos):
+            archivos_fotos = [f for f in os.listdir(carpeta_fotos)
+                            if os.path.isfile(os.path.join(carpeta_fotos, f))]
+            if archivos_fotos:
+                validacion['fotos']['encontrado'] = True
+                validacion['fotos']['cantidad'] = len(archivos_fotos)
+
+        if os.path.exists(carpeta_antecedentes):
+            for file in os.listdir(carpeta_antecedentes):
+                file_lower = normalizar_texto(file)
+                if 'registro inmobiliario' in file_lower and file.endswith('.pdf'):
+                    validacion['informe_registro']['encontrado'] = True
+                    validacion['informe_registro']['cantidad'] += 1
+
+        return validacion
+
+    except Exception as e:
+        print(f"Error validando archivos: {e}")
+        return validacion
+
+def crear_estructura(datos, progress_callback=None):
+    try:
+        user_home = os.path.expanduser("~")
+        base_folder_trabajos = os.path.join(user_home, "OneDrive", "Trabajos Para hacer")
+
+        if not os.path.exists(base_folder_trabajos):
+            os.makedirs(base_folder_trabajos)
+
+        if progress_callback:
+            progress_callback(10, "Iniciando proceso...")
+
+        folder_numbers = []
+        patron = re.compile(r'^(\d{2})\.\s')
+        for item in os.listdir(base_folder_trabajos):
+            ruta_item = os.path.join(base_folder_trabajos, item)
+            if os.path.isdir(ruta_item):
+                match = patron.match(item)
+                if match:
+                    folder_numbers.append(int(match.group(1)))
+
+        siguiente_numero = max(folder_numbers) + 1 if folder_numbers else 1
+        numero_str = f"{siguiente_numero:02d}"
+
+        padron_with_dot = datos['padron']
+        localidad = datos['localidad']
+        trabajo_input = f"{padron_with_dot} - {localidad}"
+
+        Titular_Mayus = datos['titular'].upper()
+        Titular_Nombre_Propio = datos['titular'].title()
+        DNI = datos['dni']
+        UBICACION = datos['ubicacion']
+        DEPTO = datos['depto']
+        link = datos['link']
+
+        padron_without_dot = padron_with_dot.replace(".", "")
+
+        nombre_trabajo = f"{numero_str}. {trabajo_input}"
+        ruta_trabajo = os.path.join(base_folder_trabajos, nombre_trabajo)
+
+        os.mkdir(ruta_trabajo)
+
+        if progress_callback:
+            progress_callback(20, "Creando estructura de carpetas...")
+
+        carpeta_notas = os.path.join(ruta_trabajo, "01. Notas Iniciales")
+        carpeta_pdf = os.path.join(carpeta_notas, "01. PDF")
+        carpeta_relevamiento = os.path.join(ruta_trabajo, "02. Relevamiento")
+        carpeta_presentacion = os.path.join(ruta_trabajo, "03. Presentacion")
+        os.mkdir(carpeta_notas)
+        os.mkdir(carpeta_pdf)
+        os.mkdir(carpeta_relevamiento)
+        os.mkdir(carpeta_presentacion)
+
+        if progress_callback:
+            progress_callback(30, "Organizando subcarpetas...")
+
+        carpeta_fotos = os.path.join(carpeta_relevamiento, "01. Fotos")
+        carpeta_crudos = os.path.join(carpeta_relevamiento, "02. Crudos")
+        carpeta_antecedentes = os.path.join(carpeta_relevamiento, "03. Antecedentes")
+        carpeta_procesamiento = os.path.join(carpeta_relevamiento, "04. Procesamiento")
+        os.mkdir(carpeta_fotos)
+        os.mkdir(carpeta_crudos)
+        os.mkdir(carpeta_antecedentes)
+        os.mkdir(carpeta_procesamiento)
+
+        carpeta_municipalidad = os.path.join(carpeta_presentacion, "01. Municipalidad")
+        carpeta_catastro = os.path.join(carpeta_presentacion, "02. Catastro")
+        carpeta_firmados = os.path.join(carpeta_catastro, "01. Firmados")
+        os.mkdir(carpeta_municipalidad)
+        os.mkdir(carpeta_catastro)
+        os.mkdir(carpeta_firmados)
+
+        if progress_callback:
+            progress_callback(40, "Copiando archivo DWG...")
+
+        dwg_source = os.path.join(user_home, "OneDrive", "Autocad", "matias_agrimensura3_dwg_2010.dwg")
+        if os.path.exists(dwg_source):
+            dwg_dest_filename = f"NietoR_{padron_without_dot}.dwg"
+            dwg_dest = os.path.join(carpeta_procesamiento, dwg_dest_filename)
+            shutil.copy(dwg_source, dwg_dest)
+        else:
+            print(f"Advertencia: No se encontró el archivo DWG en {dwg_source}")
+
+        if progress_callback:
+            progress_callback(50, "Generando código QR...")
+
+        qr_img = qrcode.make(link)
+        qr_filename = f"QR - {trabajo_input}.jpg"
+        qr_img_path = os.path.join(carpeta_presentacion, qr_filename)
+        qr_img.save(qr_img_path)
+
+        txt_filename = f"Link QR - {trabajo_input}.txt"
+        txt_path = os.path.join(carpeta_presentacion, txt_filename)
+        with open(txt_path, 'w', encoding='utf-8') as archivo:
+            archivo.write(link)
+
+        if progress_callback:
+            progress_callback(60, "Procesando documentos Word...")
+
+        repo_modelos = os.path.join(user_home, "OneDrive", "Agrimensura", "Modelos Notas Agrimensura PY")
+
+        modelos = [
+            ("Modelo Nota Municipalidad.docx", f"NietoR_{{padron}} - Nota Municipalidad.docx"),
+            ("Modelo APM.docx", f"NietoR_{{padron}} - APM.docx"),
+            ("Modelo Memoria Tecnica.docx", f"NietoR_{{padron}} - Memoria Tecnica.docx"),
+            ("Modelo Carta Documento.docx", f"NietoR_{{padron}} - Cartas Documentos.docx")
+        ]
+
+        replacements = {
+            "<<Numero de Padron>>": padron_with_dot,
+            "<<Localidad>>": localidad.title(),
+            "<<Localidad_M>>": localidad.upper(),
+            "<<Titular Mayúscula>>": Titular_Mayus,
+            "<<DNI>>": DNI,
+            "<<Fecha número>>": dia_hoy,
+            "<<Mes>>": mes,
+            "<<Año>>": año,
+            "<<Titular Nombre Propio>>": Titular_Nombre_Propio,
+            "<<Ubicacion>>": UBICACION.title(),
+            "<<Ubicacion_M>>": UBICACION.upper(),
+            "<<Departamento>>": DEPTO,
+            "<<Tipo de Trabajo>>": datos.get('tipo_trabajo', 'Mensura')
+        }
+
+        progress_step = 35 / len(modelos)
+        for i, (modelo_filename, dest_template) in enumerate(modelos):
+            source_file = os.path.join(repo_modelos, modelo_filename)
+            dest_filename = dest_template.replace("{padron}", padron_without_dot)
+            dest_file = os.path.join(carpeta_notas, dest_filename)
+
+            shutil.copy(source_file, dest_file)
+
+            doc = Document(dest_file)
+            replace_text_in_doc_with_format(doc, replacements)
+            doc.save(dest_file)
+
+            if progress_callback:
+                progress_callback(60 + int((i + 1) * progress_step), f"Procesando documento {i+1}/{len(modelos)}...")
+
+        if progress_callback:
+            progress_callback(100, "¡Completado!")
+
+        return ruta_trabajo
+
+    except Exception as e:
+        raise e
+
+# ---------------------------
+# CLASES DE INTERFAZ GRÁFICA
+# ---------------------------
+
+class MainMenu(ttk.Frame):
+    def __init__(self, parent, controller):
+        super().__init__(parent, style='Main.TFrame')
+        self.controller = controller
+
+        container = ttk.Frame(self, style='Main.TFrame')
+        container.place(relx=0.5, rely=0.5, anchor='center')
+
+        title = ttk.Label(container,
+                          text="RMNG Topografía Legal",
+                          style='Title.TLabel',
+                          font=('Segoe UI', 32, 'bold'))
+        title.pack(pady=(0, 20))
+
+        subtitle = ttk.Label(container,
+                             text="Seleccione una operación",
+                             style='Subtitle.TLabel',
+                             font=('Segoe UI', 14))
+        subtitle.pack(pady=(0, 50))
+
+        btn_crear = ttk.Button(container,
+                               text="✨ CREAR ESTRUCTURA",
+                               command=lambda: controller.show_frame("CrearEstructuraFrame"),
+                               style='Primary.TButton',
+                               width=30)
+        btn_crear.pack(pady=15, ipady=10)
+
+        btn_validar = ttk.Button(container,
+                                 text="🔍 VALIDAR TRABAJOS",
+                                 command=lambda: controller.show_frame("ValidarTrabajosFrame"),
+                                 style='Primary.TButton',
+                                 width=30)
+        btn_validar.pack(pady=15, ipady=10)
+
+class CrearEstructuraFrame(ttk.Frame):
+    def __init__(self, parent, controller):
+        super().__init__(parent, style='Main.TFrame')
+        self.controller = controller
+
+        header_frame = ttk.Frame(self, style='Main.TFrame')
+        header_frame.pack(fill=tk.X, padx=20, pady=10)
+
+        btn_volver = ttk.Button(header_frame,
+                                text="⬅ Volver",
+                                command=lambda: controller.show_frame("MainMenu"))
+        btn_volver.pack(side=tk.LEFT)
+
+        canvas = tk.Canvas(self, bg=controller.color_bg, highlightthickness=0)
+        scrollable_frame = ttk.Frame(canvas, style='Main.TFrame')
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+
+        main_container = ttk.Frame(scrollable_frame, style='Main.TFrame', padding="30")
+        main_container.pack(fill=tk.BOTH, expand=True)
+
+        header_content = ttk.Frame(main_container, style='Main.TFrame')
+        header_content.pack(fill=tk.X, pady=(0, 20))
+
+        title = ttk.Label(header_content,
+                         text="📁 Generador de Estructura de Trabajos",
+                         style='Title.TLabel')
+        title.pack()
+
+        fecha_label = ttk.Label(header_content,
+                               text=f"📅 {dia_hoy} de {mes} de {año}",
+                               style='Status.TLabel')
+        fecha_label.pack(pady=(10, 0))
+
+        ttk.Separator(main_container, orient='horizontal').pack(fill=tk.X, pady=20)
+
+        card1 = self.crear_card(main_container, "👤 Datos del Titular")
+        self.entry_titular = self.crear_campo(card1, "Nombre Completo:", "Ej: Juan Pérez")
+        self.entry_dni = self.crear_campo(card1, "D.N.I.:", "Ej: 38.520.032")
+
+        card2 = self.crear_card(main_container, "📍 Datos de la Parcela")
+        tipos_trabajo = [
+            "Mensura",
+            "Mensura para inscripción de Hijuela",
+            "Mensura para Juicio de Prescripción Adquisitiva",
+            "Mensura y División",
+            "Mensura y Unificación",
+            "Mensura, Unificación y División",
+            "Mensura para afectación al régimen de Propiedad Horizontal",
+            "Informe de Verificación",
+            "División en base a Plano"
+        ]
+        self.combo_tipo_trabajo = self.crear_campo_seleccion(card2, "Tipo de Trabajo:", tipos_trabajo, 0)
+        self.entry_padron = self.crear_campo(card2, "N° de Padrón:", "Ej: 179.504")
+        self.entry_direccion = self.crear_campo(card2, "Dirección:", "Ej: Avda. 20 de Junio N° 30")
+        self.entry_localidad = self.crear_campo(card2, "Localidad:", "Ej: Concepción")
+        self.entry_depto = self.crear_campo(card2, "Departamento:", "Ej: Rio Chico")
+
+        field_container = ttk.Frame(card2, style='Card.TFrame')
+        field_container.pack(fill=tk.X, pady=8)
+        label = ttk.Label(field_container, text="Link para QR:", style='FieldLabel.TLabel', width=18)
+        label.pack(side=tk.LEFT, padx=(0, 15))
+        self.entry_link = ttk.Entry(field_container, font=('Segoe UI', 10), width=50)
+        self.entry_link.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        placeholder = "Ej: https://maps.app.goo.gl/..."
+        self.entry_link.insert(0, placeholder)
+        self.entry_link.config(foreground='#999999')
+        self.entry_link.bind('<FocusIn>', lambda e: self.on_focus_in(e, placeholder))
+        self.entry_link.bind('<FocusOut>', lambda e: self.on_focus_out(e, placeholder))
+        self.entry_link.placeholder = placeholder
+        maps_button = tk.Frame(field_container, bg=controller.color_accent, cursor='hand2')
+        maps_button.pack(side=tk.LEFT, padx=(8, 0))
+        maps_inner = tk.Frame(maps_button, bg='#0b1a33')
+        maps_inner.pack(padx=1, pady=1)
+        maps_label = tk.Label(maps_inner, text="🌐 Maps", font=('Segoe UI', 9, 'bold'),
+                            fg='white', bg='#0b1a33', cursor='hand2', padx=10, pady=5)
+        maps_label.pack()
+        maps_button.bind('<Button-1>', self.abrir_google_maps)
+        maps_label.bind('<Button-1>', self.abrir_google_maps)
+
+        ttk.Separator(main_container, orient='horizontal').pack(fill=tk.X, pady=25)
+
+        progress_container = ttk.Frame(main_container, style='Main.TFrame')
+        progress_container.pack(fill=tk.X, pady=(0, 20))
+        self.status_label = ttk.Label(progress_container, text="", style='Status.TLabel')
+        self.status_label.pack(anchor=tk.W)
+        self.progress = ttk.Progressbar(progress_container, length=600, mode='determinate',
+                                        style='success.Horizontal.TProgressbar')
+        self.progress.pack(fill=tk.X, pady=(8, 0))
+
+        btn_container = ttk.Frame(main_container, style='Main.TFrame')
+        btn_container.pack(pady=15)
+        self.btn_crear = ttk.Button(btn_container,
+                                    text="✨ CREAR ESTRUCTURA",
+                                    command=self.crear_estructura_thread,
+                                    style='Primary.TButton',
+                                    width=30)
+        self.btn_crear.pack()
+
+        canvas.pack(side="left", fill="both", expand=True)
+
+    def crear_card(self, parent, titulo):
+        shadow_frame = tk.Frame(parent, bg='#dee2e6', bd=0)
+        shadow_frame.pack(fill=tk.X, pady=(0, 18))
+        card = tk.Frame(shadow_frame, bg=self.controller.color_card, bd=0)
+        card.pack(fill=tk.BOTH, padx=2, pady=2)
+        card_inner = ttk.Frame(card, style='Card.TFrame', padding="20")
+        card_inner.pack(fill=tk.BOTH, expand=True)
+        section_title = ttk.Label(card_inner, text=titulo, style='SectionTitle.TLabel')
+        section_title.pack(anchor=tk.W, pady=(0, 15))
+        return card_inner
+
+    def crear_campo(self, parent, label_text, placeholder):
+        field_container = ttk.Frame(parent, style='Card.TFrame')
+        field_container.pack(fill=tk.X, pady=8)
+        label = ttk.Label(field_container, text=label_text, style='FieldLabel.TLabel', width=18)
+        label.pack(side=tk.LEFT, padx=(0, 15))
+        entry = ttk.Entry(field_container, font=('Segoe UI', 10), width=50)
+        entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        entry.insert(0, placeholder)
+        entry.config(foreground='#999999')
+        entry.bind('<FocusIn>', lambda e: self.on_focus_in(e, placeholder))
+        entry.bind('<FocusOut>', lambda e: self.on_focus_out(e, placeholder))
+        entry.placeholder = placeholder
+        return entry
+
+    def crear_campo_seleccion(self, parent, label_text, opciones, default_index=0):
+        field_container = ttk.Frame(parent, style='Card.TFrame')
+        field_container.pack(fill=tk.X, pady=8)
+        label = ttk.Label(field_container, text=label_text, style='FieldLabel.TLabel', width=18)
+        label.pack(side=tk.LEFT, padx=(0, 15))
+        combo = ttk.Combobox(field_container, font=('Segoe UI', 10), width=48, state='readonly', values=opciones)
+        combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        combo.current(default_index)
+        return combo
+
+    def on_focus_in(self, event, placeholder):
+        widget = event.widget
+        if widget.get() == placeholder:
+            widget.delete(0, tk.END)
+            widget.config(foreground='#000000')
+
+    def on_focus_out(self, event, placeholder):
+        widget = event.widget
+        if not widget.get():
+            widget.insert(0, placeholder)
+            widget.config(foreground='#999999')
+
+    def obtener_valor(self, entry):
+        valor = entry.get().strip()
+        return valor if valor != entry.placeholder else ''
+
+    def validar_datos(self):
+        datos = {
+            'tipo_trabajo': self.combo_tipo_trabajo.get(),
+            'titular': self.obtener_valor(self.entry_titular),
+            'dni': self.obtener_valor(self.entry_dni),
+            'padron': self.obtener_valor(self.entry_padron),
+            'ubicacion': self.obtener_valor(self.entry_direccion),
+            'localidad': self.obtener_valor(self.entry_localidad),
+            'depto': self.obtener_valor(self.entry_depto),
+            'link': self.obtener_valor(self.entry_link)
+        }
+        nombres = {
+            'tipo_trabajo': 'Tipo de Trabajo',
+            'titular': 'Nombre Completo',
+            'dni': 'D.N.I.',
+            'padron': 'N° de Padrón',
+            'ubicacion': 'Dirección',
+            'localidad': 'Localidad',
+            'depto': 'Departamento',
+            'link': 'Link para QR'
+        }
+        for key, value in datos.items():
+            if not value:
+                raise ValueError(f"El campo '{nombres[key]}' no puede estar vacío")
+        return datos
+
+    def actualizar_progreso(self, valor, mensaje=""):
+        self.progress['value'] = valor
+        self.status_label.config(text=mensaje)
+        self.controller.root.update_idletasks()
+
+    def crear_estructura_thread(self):
+        try:
+            datos = self.validar_datos()
+            self.btn_crear.config(state='disabled', text="⏳ PROCESANDO...")
+            self.progress['value'] = 0
+
+            def ejecutar():
+                try:
+                    ruta = crear_estructura(datos, self.actualizar_progreso)
+                    self.controller.root.after(0, lambda: self.mostrar_exito(ruta))
+                except Exception as e:
+                    self.controller.root.after(0, lambda: self.mostrar_error(str(e)))
+                finally:
+                    self.controller.root.after(0, lambda: self.btn_crear.config(
+                        state='normal', text="✨ CREAR ESTRUCTURA"))
+
+            thread = threading.Thread(target=ejecutar)
+            thread.daemon = True
+            thread.start()
+        except ValueError as e:
+            messagebox.showerror("❌ Error de Validación", str(e))
+
+    def mostrar_exito(self, ruta):
+        self.progress['value'] = 0
+        self.status_label.config(text="")
+        messagebox.showinfo("✅ Éxito", f"Estructura creada exitosamente en:\n\n{ruta}\n\n¡El trabajo está listo para comenzar!")
+
+    def mostrar_error(self, error):
+        self.progress['value'] = 0
+        self.status_label.config(text="❌ Error en el proceso")
+        messagebox.showerror("❌ Error", f"Ocurrió un error:\n\n{error}")
+
+    def generar_url_google_maps(self):
+        direccion = self.obtener_valor(self.entry_direccion)
+        localidad = self.obtener_valor(self.entry_localidad)
+        provincia = "Tucuman"
+        direccion_completa = f"{direccion}, {localidad}, {provincia}, Argentina"
+        direccion_encoded = urllib.parse.quote(direccion_completa)
+        return f"https://www.google.com/maps/search/?api=1&query={direccion_encoded}"
+
+    def abrir_google_maps(self, event=None):
+        try:
+            direccion = self.obtener_valor(self.entry_direccion)
+            localidad = self.obtener_valor(self.entry_localidad)
+            if not direccion or not localidad:
+                messagebox.showwarning("⚠️ Datos incompletos", "Por favor, ingrese al menos la Dirección y Localidad para buscar en Maps")
+                return
+            url = self.generar_url_google_maps()
+            respuesta = messagebox.askyesnocancel("🗺️ Google Maps", f"Se va a abrir Google Maps.\n¿Desea copiar el link generado?")
+            if respuesta is None: return
+            webbrowser.open(url)
+            if respuesta:
+                self.entry_link.delete(0, tk.END)
+                self.entry_link.insert(0, url)
+                self.entry_link.config(foreground='#000000')
+        except Exception as e:
+            messagebox.showerror("❌ Error", f"No se pudo abrir Google Maps:\n{e}")
+
+class ValidarTrabajosFrame(ttk.Frame):
+    def __init__(self, parent, controller):
+        super().__init__(parent, style='Main.TFrame')
+        self.controller = controller
+
+        header_frame = ttk.Frame(self, style='Main.TFrame')
+        header_frame.pack(fill=tk.X, padx=20, pady=10)
+
+        btn_volver = ttk.Button(header_frame,
+                                text="⬅ Volver",
+                                command=lambda: controller.show_frame("MainMenu"))
+        btn_volver.pack(side=tk.LEFT)
+
+        canvas = tk.Canvas(self, bg=controller.color_bg, highlightthickness=0)
+        scrollable_frame = ttk.Frame(canvas, style='Main.TFrame')
+        scrollable_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+
+        main_container = ttk.Frame(scrollable_frame, style='Main.TFrame', padding="30")
+        main_container.pack(fill=tk.BOTH, expand=True)
+
+        header_content = ttk.Frame(main_container, style='Main.TFrame')
+        header_content.pack(fill=tk.X, pady=(0, 20))
+
+        title = ttk.Label(header_content, text="🔍 Validación de Trabajos", style='Title.TLabel')
+        title.pack()
+        subtitle = ttk.Label(header_content, text="Seleccione un trabajo para validar", style='Subtitle.TLabel')
+        subtitle.pack(pady=(8, 0))
+
+        ttk.Separator(main_container, orient='horizontal').pack(fill=tk.X, pady=20)
+
+        card_seleccion = self.crear_card(main_container, "📂 Seleccionar Trabajo")
+        field_container = ttk.Frame(card_seleccion, style='Card.TFrame')
+        field_container.pack(fill=tk.X, pady=8)
+
+        label_trabajo = ttk.Label(field_container, text="Trabajo:", style='FieldLabel.TLabel', width=18)
+        label_trabajo.pack(side=tk.LEFT, padx=(0, 15))
+
+        trabajos_lista = listar_trabajos_existentes()
+        self.combo_trabajo = ttk.Combobox(field_container, font=('Segoe UI', 10), width=48, state='readonly',
+                                          values=trabajos_lista if trabajos_lista else ["No hay trabajos disponibles"])
+        self.combo_trabajo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        if trabajos_lista: self.combo_trabajo.current(0)
+        self.combo_trabajo.bind('<<ComboboxSelected>>', self.on_trabajo_seleccionado)
+
+        card_datos = self.crear_card(main_container, "📋 Datos del Trabajo")
+        self.label_padron_titulo, self.label_padron_val = self.crear_campo_readonly(card_datos, "N° de Padrón:", "")
+        self.label_titular_titulo, self.label_titular_val = self.crear_campo_readonly(card_datos, "Titular:", "")
+        self.label_tipo_titulo, self.label_tipo_val = self.crear_campo_readonly(card_datos, "Tipo de Trabajo:", "")
+        self.label_ubicacion_titulo, self.label_ubicacion_val = self.crear_campo_readonly(card_datos, "Ubicación:", "")
+
+        self.card_checklist = self.crear_card(main_container, "✅ Checklist de Documentación")
+        self.checklist_frame = ttk.Frame(self.card_checklist, style='Card.TFrame')
+        self.checklist_frame.pack(fill=tk.BOTH, expand=True)
+
+        canvas.pack(side="left", fill="both", expand=True)
+
+        if trabajos_lista:
+            self.actualizar_validacion_trabajo(trabajos_lista[0])
+
+    def crear_card(self, parent, titulo):
+        shadow_frame = tk.Frame(parent, bg='#dee2e6', bd=0)
+        shadow_frame.pack(fill=tk.X, pady=(0, 18))
+        card = tk.Frame(shadow_frame, bg=self.controller.color_card, bd=0)
+        card.pack(fill=tk.BOTH, padx=2, pady=2)
+        card_inner = ttk.Frame(card, style='Card.TFrame', padding="20")
+        card_inner.pack(fill=tk.BOTH, expand=True)
+        section_title = ttk.Label(card_inner, text=titulo, style='SectionTitle.TLabel')
+        section_title.pack(anchor=tk.W, pady=(0, 15))
+        return card_inner
+
+    def crear_campo_readonly(self, parent, label_text, valor_inicial):
+        field_container = ttk.Frame(parent, style='Card.TFrame')
+        field_container.pack(fill=tk.X, pady=8)
+        label = ttk.Label(field_container, text=label_text, style='FieldLabel.TLabel', width=18)
+        label.pack(side=tk.LEFT, padx=(0, 15))
+        valor_label = ttk.Label(field_container, text=valor_inicial, font=('Segoe UI', 10, 'bold'),
+                                background=self.controller.color_card, foreground=self.controller.color_primary, wraplength=400, justify="left")
+        valor_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        return label, valor_label
+
+    def on_trabajo_seleccionado(self, event):
+        trabajo_seleccionado = self.combo_trabajo.get()
+        if trabajo_seleccionado and trabajo_seleccionado != "No hay trabajos disponibles":
+            self.actualizar_validacion_trabajo(trabajo_seleccionado)
+
+    def actualizar_validacion_trabajo(self, nombre_trabajo):
+        try:
+            user_home = os.path.expanduser("~")
+            base_folder_trabajos = os.path.join(user_home, "OneDrive", "Trabajos Para hacer")
+            ruta_trabajo = os.path.join(base_folder_trabajos, nombre_trabajo)
+
+            datos = leer_datos_memoria_tecnica(ruta_trabajo)
+
+            if datos:
+                self.label_padron_val.config(text=datos.get('padron', 'No encontrado'))
+                tipo_trabajo = datos.get('tipo_trabajo', '')
+                tipo_normalizado = normalizar_texto(tipo_trabajo)
+
+                if 'prescripcion' in tipo_normalizado:
+                    self.label_titular_titulo.config(text="Poseedor:")
+                else:
+                    self.label_titular_titulo.config(text="Titular:")
+
+                self.label_titular_val.config(text=datos.get('titular', 'No encontrado'))
+                self.label_tipo_val.config(text=tipo_trabajo)
+                self.label_ubicacion_val.config(text=datos.get('ubicacion', 'No encontrado'))
+            else:
+                self.label_padron_val.config(text='No se pudo leer')
+                self.label_titular_val.config(text='No se pudo leer')
+                self.label_tipo_val.config(text='No se pudo leer')
+                self.label_ubicacion_val.config(text='No se pudo leer')
+                tipo_trabajo = ''
+
+            validacion = validar_archivos_trabajo(ruta_trabajo, tipo_trabajo)
+            self.actualizar_checklist(validacion)
+
+        except Exception as e:
+            print(f"Error actualizando validación: {e}")
+            messagebox.showerror("Error", f"No se pudo validar el trabajo:\n{e}")
+
+    def actualizar_checklist(self, validacion):
+        for widget in self.checklist_frame.winfo_children():
+            widget.destroy()
+
+        items_checklist = [
+            ('dwg', 'Archivo DWG', True),
+            ('plano_pdf', 'Plano en PDF', True),
+            ('plano_final_obra', 'Plano de Final de Obra', validacion['plano_final_obra']['visible']),
+            ('plano_municipalidad', 'Plano de la Municipalidad', True),
+            ('apm', 'Autorización para Mensurar', True),
+            ('memoria_tecnica', 'Memoria Técnica', True),
+            ('cuil_cuit', 'Constancia de CUIL/CUIT', True),
+            ('ddjj_fiscal', 'DDJJ Fiscal', True),
+            ('ddjj_valuatoria', 'DDJJ Valuatoria', True),
+            ('informe_registro', 'Informe del Registro Inmobiliario', True),
+            ('fotos', 'Fotos', True),
+            ('cartas_documento', 'Cartas Documentos', validacion['cartas_documento']['visible']),
+            ('declaratoria_herederos', 'Declaratoria de Herederos', validacion['declaratoria_herederos']['visible']),
+            ('libre_deuda', 'Libre Deuda', True)
+        ]
+
+        for key, texto, visible in items_checklist:
+            if not visible: continue
+
+            item = validacion[key]
+            encontrado = item['encontrado']
+            cantidad = item['cantidad']
+
+            item_frame = ttk.Frame(self.checklist_frame, style='Card.TFrame')
+            item_frame.pack(fill=tk.X, pady=4)
+
+            icono = "✓" if encontrado else "✗"
+            color_icono = self.controller.color_success if encontrado else "#dc3545"
+
+            icono_label = tk.Label(item_frame, text=icono, font=('Segoe UI', 14, 'bold'),
+                                   fg=color_icono, bg=self.controller.color_card, width=2)
+            icono_label.pack(side=tk.LEFT, padx=(0, 10))
+
+            texto_completo = texto
+            if cantidad > 0 and key in ['cuil_cuit', 'ddjj_fiscal', 'ddjj_valuatoria', 'fotos']:
+                texto_completo += f" ({cantidad})"
+
+            texto_label = tk.Label(item_frame, text=texto_completo, font=('Segoe UI', 10),
+                                   fg=self.controller.color_text if encontrado else color_icono, bg=self.controller.color_card, anchor='w')
+            texto_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+class MainApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("RMNG Topografía Legal")
+
+        self.root.update_idletasks()
+        ancho_ventana = 650
+        alto_ventana = 915
+        ancho_pantalla = self.root.winfo_screenwidth()
+        alto_pantalla = self.root.winfo_screenheight()
+        x = (ancho_pantalla - ancho_ventana) // 2
+        y = (alto_pantalla - alto_ventana) // 2
+        self.root.geometry(f"{ancho_ventana}x{alto_ventana}+{x}+{y}")
+        self.root.minsize(700, 700)
+
+        self.color_primary = "#0b1a33"
+        self.color_secondary = "#1e3a5f"
+        self.color_accent = "#4a9eff"
+        self.color_success = "#28a745"
+        self.color_bg = "#f8f9fa"
+        self.color_card = "#ffffff"
+        self.color_text = "#2c3e50"
+        self.color_text_light = "#6c757d"
+
+        self.root.configure(bg=self.color_bg)
+
+        self.configurar_estilos()
+
+        self.container = ttk.Frame(self.root, style='Main.TFrame')
+        self.container.pack(fill="both", expand=True)
+
+        self.frames = {}
+        for F in (MainMenu, CrearEstructuraFrame, ValidarTrabajosFrame):
+            page_name = F.__name__
+            frame = F(parent=self.container, controller=self)
+            self.frames[page_name] = frame
+            frame.grid(row=0, column=0, sticky="nsew")
+
+        self.container.grid_rowconfigure(0, weight=1)
+        self.container.grid_columnconfigure(0, weight=1)
+
+        self.show_frame("MainMenu")
+
+    def configurar_estilos(self):
+        style = ttk.Style()
+        style.theme_use('clam')
+        style.configure('Main.TFrame', background=self.color_bg)
+        style.configure('Card.TFrame', background=self.color_card, relief='flat')
+        style.configure('Title.TLabel', background=self.color_bg, foreground=self.color_primary, font=('Segoe UI', 24, 'bold'))
+        style.configure('Subtitle.TLabel', background=self.color_bg, foreground=self.color_text_light, font=('Segoe UI', 11))
+        style.configure('SectionTitle.TLabel', background=self.color_card, foreground=self.color_primary, font=('Segoe UI', 12, 'bold'))
+        style.configure('FieldLabel.TLabel', background=self.color_card, foreground=self.color_text, font=('Segoe UI', 10))
+        style.configure('Status.TLabel', background=self.color_bg, foreground=self.color_text_light, font=('Segoe UI', 9, 'italic'))
+        style.configure('Primary.TButton', background=self.color_success, foreground='white', font=('Segoe UI', 12, 'bold'), borderwidth=0, padding=(20, 12))
+        style.map('Primary.TButton', background=[('active', '#218838'), ('disabled', '#6c757d')])
+
+    def show_frame(self, page_name):
+        frame = self.frames[page_name]
+        frame.tkraise()
+
+# ---------------------------
+# SplashScreen
+# ---------------------------
+class SplashScreen:
+    def __init__(self, root, duracion=5000):
+        self.root = root
+        self.duracion = duracion
+
+        self.splash = tk.Toplevel()
+        self.splash.title("RMNG Topografía Legal")
+
+        screen_width = self.splash.winfo_screenwidth()
+        screen_height = self.splash.winfo_screenheight()
+        splash_width = 700
+        splash_height = 930
+        x = (screen_width - splash_width) // 2
+        y = (screen_height - splash_height) // 2
+
+        self.splash.geometry(f"{splash_width}x{splash_height}+{x}+{y}")
+        self.splash.overrideredirect(True)
+        self.splash.configure(bg='#0b1a33')
+
+        main_frame = tk.Frame(self.splash, bg='#0b1a33')
+        main_frame.pack(expand=True, fill='both', padx=40, pady=40)
+
+        logo_cargado = False
+        try:
+            rutas_logo = [
+                r"C:\Users\matia\OneDrive\Mi legajo\RMNG Topografia Legal\Inkscape\Logo.png",
+                r"C:\Users\matia\OneDrive\Mi legajo\RMNG Topografia Legal\Inkscape\Logo con eslogan.png",
+                r"C:\Users\matia\OneDrive\Mi legajo\RMNG Topografia Legal\Inkscape\Logo sin eslogan.png"
+            ]
+
+            for logo_path in rutas_logo:
+                if os.path.exists(logo_path):
+                    logo_image = Image.open(logo_path)
+                    logo_image = logo_image.convert("RGBA")
+                    pixels = logo_image.load()
+                    width, height = logo_image.size
+                    color_original = (11, 26, 51)
+                    color_nuevo = (255, 255, 255)
+                    for y in range(height):
+                        for x in range(width):
+                            r, g, b, a = pixels[x, y]
+                            if a > 0:
+                                if (abs(r - color_original[0]) <= 30 and
+                                    abs(g - color_original[1]) <= 30 and
+                                    abs(b - color_original[2]) <= 30):
+                                    pixels[x, y] = (*color_nuevo, a)
+
+                    logo_image.thumbnail((450, 450), Image.Resampling.LANCZOS)
+                    logo_photo = ImageTk.PhotoImage(logo_image)
+                    logo_label = tk.Label(main_frame, image=logo_photo, bg='#0b1a33')
+                    logo_label.image = logo_photo
+                    logo_label.pack(pady=(20, 30))
+                    logo_cargado = True
+                    break
+
+            if not logo_cargado:
+                canvas_logo = tk.Canvas(main_frame, width=200, height=200, bg='#0b1a33', highlightthickness=0)
+                canvas_logo.create_oval(50, 50, 150, 150, fill='#1e3a5f', outline='#4a9eff', width=3)
+                canvas_logo.create_text(100, 100, text="📐", font=('Arial', 60), fill='white')
+                canvas_logo.pack(pady=(20, 30))
+
+        except Exception as e:
+            print(f"Error cargando logo: {e}")
+            canvas_logo = tk.Canvas(main_frame, width=200, height=200, bg='#0b1a33', highlightthickness=0)
+            canvas_logo.create_oval(50, 50, 150, 150, fill='#1e3a5f', outline='#4a9eff', width=3)
+            canvas_logo.create_text(100, 100, text="📐", font=('Arial', 60), fill='white')
+            canvas_logo.pack(pady=(20, 30))
+
+        empresa_label = tk.Label(main_frame, text="RMNG TOPOGRAFÍA LEGAL", font=('Segoe UI', 28, 'bold'), bg='#0b1a33', fg='#ffffff')
+        empresa_label.pack(pady=(0, 15))
+
+        eslogan_label = tk.Label(main_frame, text="Medimos con precisión, proyectamos con confianza", font=('Segoe UI', 12), bg='#0b1a33', fg='#e8eef5')
+        eslogan_label.pack(pady=(0, 30))
+
+        linea = tk.Frame(main_frame, height=2, bg='#2d5f8d', bd=0)
+        linea.pack(fill='x', pady=(10, 20))
+
+        progress_frame = tk.Frame(main_frame, bg='#0b1a33')
+        progress_frame.pack(fill='x', pady=(0, 10))
+
+        self.progress_bar = ttk.Progressbar(progress_frame, length=400, mode='indeterminate', style='Splash.Horizontal.TProgressbar')
+        self.progress_bar.pack()
+
+        style = ttk.Style()
+        style.configure('Splash.Horizontal.TProgressbar', background='#4a9eff', troughcolor='#1e3a5f', borderwidth=0, thickness=3)
+
+        loading_label = tk.Label(main_frame, text="Iniciando sistema...", font=('Segoe UI', 11, 'italic'), bg='#0b1a33', fg='#9db4cc')
+        loading_label.pack(pady=(10, 0))
+
+        self.progress_bar.start(10)
+        self.splash.update_idletasks()
+        self.splash.after(self.duracion, self.cerrar_splash)
+
+    def cerrar_splash(self):
+        self.progress_bar.stop()
+        self.splash.destroy()
+        self.root.deiconify()
+
+# ---------------------------
+# Ejecutar aplicación
+# ---------------------------
+if __name__ == "__main__":
+    root = tk.Tk()
+    root.withdraw()
+
+    splash = SplashScreen(root, duracion=3000)
+
+    app = MainApp(root)
+
+    root.mainloop()
